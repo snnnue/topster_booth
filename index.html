@@ -97,23 +97,24 @@ function say(text, ms) {
 /* ================= 앨범 검색 ================= */
 const toItems = d => d.results.filter(a => a.artworkUrl100).map(a => ({
   title: a.collectionName, artist: a.artistName, year: (a.releaseDate || "").slice(0, 4),
+  date: a.releaseDate || "", artistId: a.artistId, single: / - Single$/i.test(a.collectionName) || a.trackCount <= 2,
   low: a.artworkUrl100, img: a.artworkUrl100.replace(/\/\d+x\d+/, "/600x600") }));
-const itunesUrl = p => "https://itunes.apple.com/search?" + new URLSearchParams({ media: "music", entity: "album", limit: 40, ...p });
-function itunesScript(term, country) {
+const itunesUrl = p => "https://itunes.apple.com/" + (p.id ? "lookup?" : "search?") + new URLSearchParams({ media: "music", entity: "album", limit: 50, ...p });
+function itunesScript(p) {
   return new Promise((resolve, reject) => {
     const cb = "itunes_" + Math.random().toString(36).slice(2), s = document.createElement("script");
     const end = (fn, v) => { clearTimeout(t); s.remove(); window[cb] = () => {}; fn(v); };
     const t = setTimeout(() => end(reject, new Error("timeout")), 8000);
     window[cb] = d => end(resolve, toItems(d));
     s.onerror = () => end(reject, new Error("blocked"));
-    s.src = itunesUrl({ term, country, callback: cb });
+    s.src = itunesUrl({ ...p, callback: cb });
     document.head.append(s);
   });
 }
-async function itunes(term, country) {
-  try { return await itunesScript(term, country); }
+async function itunes(p) {
+  try { return await itunesScript(p); }
   catch {
-    const r = await fetch(itunesUrl({ term, country }), { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(itunesUrl(p), { signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error("HTTP " + r.status);
     return toItems(await r.json());
   }
@@ -134,14 +135,36 @@ async function lastfm(term) {
 const norm = s => String(s).toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
 const matches = (x, term) => term.split(/\s+/).map(norm).every(t => norm(x.artist + x.title).includes(t));
 const unique = l => [...new Map(l.map(x => [norm(x.artist) + "|" + norm(x.title), x])).values()];
+
+/* 정렬: 검색한 가수 본인 → 앨범(EP 포함) → 싱글, 각각 최신 발매순 */
+const plain = t => norm(String(t).replace(/ - (Single|EP)$/i, "").replace(/\s*[([].*$/, ""));
+const names = a => [a, ...String(a).split(/\s*(?:,|&|\bfeat\.?|\bwith\b|\bx\b)\s*/i)].map(norm);
+function mainArtist(list, term) {                     // 검색어가 가리키는 가수
+  const exact = list.find(x => norm(x.artist) === norm(term));
+  if (exact) return exact.artistId;
+  if (list.some(x => plain(x.title) === norm(term)) || list.some(x => matches(x, term))) return null;   // 앨범 이름으로 찾은 경우
+  const count = {}; list.slice(0, 15).forEach(x => count[x.artistId] = (count[x.artistId] || 0) + 1);    // 한글로 찾았는데 이름이 영어로 나오는 경우
+  const [id, n] = Object.entries(count).sort((a, b) => b[1] - a[1])[0] || [];
+  return n >= 3 ? +id : null;
+}
+function arrange(list, term, artistId) {
+  const name = list.find(x => x.artistId === artistId)?.artist, t = norm(term);
+  const rank = x => artistId && (x.artistId === artistId || names(x.artist).includes(norm(name))) ? 0
+    : plain(x.title) === t ? 1 : matches(x, term) ? 2 : 3;
+  return list.map(x => ({ x, r: rank(x) })).sort((a, b) => a.r - b.r || a.x.single - b.x.single || b.x.date.localeCompare(a.x.date)).map(o => o.x);
+}
 const cache = new Map();
 async function findAlbums(term) {
   if (cache.has(term)) return cache.get(term);
   const loose = []; let failed = 0, found = null;
   for (const c of /[가-힣]/.test(term) ? ["KR", "US"] : ["US", "KR"]) {
     try {
-      const r = await itunes(term, c);
-      if (r.some(x => matches(x, term))) { found = r; break; }
+      const r = await itunes({ term, country: c }), id = mainArtist(r, term);
+      if (id) {                                       // 가수를 찾았으면 그 가수의 최근 앨범까지 모두 가져옴
+        let all = []; try { all = await itunes({ id, country: c, limit: 100, sort: "recent" }); } catch {}
+        found = arrange([...all, ...r], term, id); break;
+      }
+      if (r.some(x => matches(x, term))) { found = arrange(r, term, null); break; }
       loose.push(...r);
     } catch { failed++; }
   }
