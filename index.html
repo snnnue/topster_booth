@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Search</title>
+<title>search</title>
 <style>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -13,9 +13,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:#1a1a1a;color:#fff;ove
 #top{position:fixed;z-index:3;top:max(4vh,18px);left:0;right:0;display:flex;flex-direction:column;align-items:center;pointer-events:none}
 #top>*{pointer-events:auto}
 #top label,#q,#msg,#meta{text-shadow:0 1px 5px #0007}
-#top label{font-size:19px;font-weight:500;cursor:text}
-#q{width:min(230px,60vw);height:34px;margin:0;padding:0 4px;border:0;border-bottom:1.5px solid #fff;border-radius:0;outline:0;
-  background:none;color:#fff;caret-color:#fff;font:400 16px/1 inherit;font-family:inherit;text-align:center;filter:drop-shadow(0 1px 2px #0005)}
+#top label{font-size:15px;font-weight:500;cursor:text}
+#q{width:min(184px,50vw);height:27px;margin:0;padding:0 4px;border:0;border-bottom:1.5px solid #fff;border-radius:0;outline:0;
+  background:none;color:#fff;caret-color:#fff;font-family:inherit;font-size:13px;text-align:center;filter:drop-shadow(0 1px 2px #0005)}
+@media(pointer:coarse){#q{font-size:16px}}
 #q:focus{border-bottom-width:2.5px}
 #slots{display:flex;gap:10px;margin-top:16px}
 .slot{position:relative;width:clamp(50px,min(6vw,10vh),86px);aspect-ratio:1;padding:0;border:0;background:#ffffff38;box-shadow:inset 0 0 0 1px #ffffff40;touch-action:manipulation}
@@ -34,33 +35,30 @@ html,body{margin:0;height:100%;overflow:hidden;background:#1a1a1a;color:#fff;ove
 #stage.on{opacity:1;visibility:visible}
 #stage.gone{transition:none}
 #track{position:absolute;inset:0}
-.cover{position:absolute;left:0;top:0;will-change:transform,opacity;background:#ddd;box-shadow:0 6px 22px #0003}
+.cover{position:absolute;left:0;top:0;will-change:transform,opacity;background:#fff}
+.cover::after{content:"";position:absolute;inset:-4px;border:2px solid #fff;opacity:0;transition:opacity .12s}
+.cover.picked::after{opacity:1}
 .cover img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
-.edge{position:absolute;z-index:20;width:15vw;pointer-events:none;
-  -webkit-mask:linear-gradient(#0000,#000 18%,#000 82%,#0000);mask:linear-gradient(#0000,#000 18%,#000 82%,#0000)}
-#el{left:0;background:linear-gradient(90deg,#fff 8%,#fff0)}
-#er{right:0;background:linear-gradient(270deg,#fff 8%,#fff0)}
 #meta{position:absolute;left:0;right:0;padding:0 24px;text-align:center;transition:opacity .18s}
-#meta b{display:block;font-size:18px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#meta span{font-size:14px}
+#meta b{display:block;font-size:15px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#meta span{font-size:13px}
 #fx{position:fixed;inset:0;width:100%;height:100%;z-index:4;pointer-events:none}
 #tip{position:fixed;z-index:5;left:-14px;top:-14px;width:28px;height:28px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 5px #0005;pointer-events:none;opacity:0;transition:opacity .2s}
 #tip i{position:absolute;inset:3px;border-radius:50%;background:#fff;transform:scale(0);transition:transform .12s}
-#tip.on{opacity:.9}#tip.pinch i{transform:none}
+#tip.on{opacity:.9}#tip.on.rest{opacity:.3}#tip.pinch i{transform:none}
 .flick{position:fixed;z-index:4;pointer-events:none;object-fit:cover}
 </style>
 </head>
 <body>
 <video id="cam" autoplay playsinline muted></video>
 <div id="top">
-  <label for="q">Search</label>
+  <label for="q">search</label>
   <form id="form"><input id="q" type="text" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false"></form>
   <div id="slots"></div>
   <div id="msg" role="status"></div>
 </div>
 <div id="stage" aria-label="검색 결과">
   <div id="track"></div>
-  <div class="edge" id="el"></div><div class="edge" id="er"></div>
   <div id="meta"><b></b><span></span></div>
 </div>
 <canvas id="fx"></canvas>
@@ -69,12 +67,15 @@ html,body{margin:0;height:100%;overflow:hidden;background:#1a1a1a;color:#fff;ove
 <script type="module">
 /* ================= 조절할 수 있는 값 ================= */
 const CFG = {
-  swipeGain: 0.85,      // 손가락 이동량 대비 캐러셀 이동량. 낮출수록 천천히
+  coverScale: 0.4,      // 앨범 커버 크기 (첫 버전 대비)
+  swipeStep: 0.25,      // 앨범 한 칸을 넘기는 데 필요한 손 이동량 (화면 너비 대비). 높일수록 천천히
   swipeSpeed: 0.2,      // 스와이프로 인정하는 최소 속도 (화면 너비/초)
-  returnPause: 550,     // 손을 되돌리는 동작을 무시하는 시간 (ms)
-  pinchOn: 0.34,        // 엄지-검지 거리/손 크기. 이보다 가까우면 맞댄 것
-  pinchOpen: 0.62,      // 이보다 벌어지면 펼친 것
-  flickTime: 380,       // 맞댄 상태에서 이 시간 안에 펼쳐야 튕기기 (ms)
+  returnMax: 2500,      // 손이 제자리로 안 돌아와도 이 시간이 지나면 다시 추적 (ms)
+  pinchOn: 0.22,        // 엄지-검지 거리/손 크기. 이보다 가까워야 맞댄 것
+  pinchDepth: 0.38,     // 깊이까지 포함한 거리 기준. 앞뒤로 겹쳐 보이기만 할 때를 걸러냄
+  pinchHold: 130,       // 이만큼 맞대고 있어야 선택 (ms)
+  pinchOpen: 0.55,      // 이보다 벌어지면 펼친 것
+  flickTime: 320,       // 떼기 시작해서 이 시간 안에 펼쳐야 튕기기 (ms)
   holdToShake: 650,     // 저장된 앨범이 흔들리기까지 대는 시간 (ms)
   warpTime: 950         // 빨려 들어가는 애니메이션 길이 (ms)
 };
@@ -171,15 +172,14 @@ let items = [], open = false, pos = 0, vel = 0, snapTo = null, S = 200, gap = 20
 const mod = i => ((i % items.length) + items.length) % items.length;
 
 function layout() {
-  const w = innerWidth, h = innerHeight, bottom = 84;
+  const w = innerWidth, h = innerHeight, bottom = 66;
   const room = h - $("slots").getBoundingClientRect().bottom - bottom - 34;
-  S = Math.max(90, Math.min(w * (w < 600 ? .36 : .21), room));
-  gap = clamp((w - 4.4 * S) / 4.2, 10, S * .3);      // 한 화면에 5장 정도
+  S = Math.max(Math.min(72, w * .19), Math.min(w * .21, room) * CFG.coverScale);
+  gap = clamp((w - 4.4 * S) / 4.2, 5, S * .16);      // 가운데 모여서 5장 정도 보임
   const height = S + bottom + 30;
   stage.style.height = height + "px";
   cy = S / 2 + 10;
-  meta.style.top = S + 26 + "px";
-  for (const c of [$("el"), $("er")]) { c.style.top = "-20px"; c.style.height = S + 60 + "px"; }
+  meta.style.top = S + 20 + "px";
   for (const c of pool.values()) c.style.width = c.style.height = S + "px";
 }
 function openStage(list) {
@@ -211,8 +211,10 @@ function draw() {
       c.append(imageOf(items[mod(i)])); track.append(c); pool.set(i, c);
     }
     const d = i - pos, a = Math.abs(d), blur = Math.round(Math.min(a * 1.5, 5) * 2) / 2;
-    c.style.transform = `translate(${innerWidth / 2 + xOf(d) - S / 2}px,${cy - S / 2}px) scale(${.9 ** a})`;
-    c.style.opacity = clamp(1 - a * .24, 0, 1);
+    c.style.transform = `translate(${innerWidth / 2 + xOf(d) - S / 2}px,${cy - S / 2}px) scale(${.9 ** a * (hand.pinched && armed === null && i === snapTo ? 1.08 : 1)})`;
+    c.classList.toggle("picked", hand.pinched && armed === null && i === snapTo);
+    c.style.opacity = clamp(a < 1 ? 1 - a * .15 : .85 - (a - 1) * .4, 0, 1);
+    c.firstChild.style.opacity = clamp(1 - (a - .5) * .4, .1, 1);   // 바깥으로 갈수록 흰색으로
     c.style.filter = blur ? `blur(${blur}px)` : "";
     c.style.zIndex = 10 - Math.round(a);
   }
@@ -240,8 +242,8 @@ function step(dt) {
   }
   draw();
 }
-function push(dx, dt) {                               // dx: 화면 픽셀
-  const unit = xOf(1), d = -dx / unit * CFG.swipeGain;
+function push(dx, dt, unit) {                         // dx: 화면 픽셀, unit: 앨범 한 칸에 필요한 이동량
+  const d = -dx / unit;
   pos += d; snapTo = null;
   if (dt > 0) vel = clamp(lerp(vel, d / dt, .5), -7, 7);
 }
@@ -325,7 +327,7 @@ function drawWarps(now) {
 }
 
 /* ================= 손 제스처 ================= */
-const hand = { x: 0, y: 0, vx: 0, t: 0, seen: false, pinched: false, lastTouch: 0, stroke: 0, dir: 0, strokeEnd: 0, quiet: 0, slot: null, slotAt: 0 };
+const hand = { x: 0, y: 0, vx: 0, t: 0, seen: false, pinched: false, ready: false, touchAt: 0, opens: 0, lastTouch: 0, stroke: 0, rest: 0, back: null, quiet: 0, slot: null, slotAt: 0 };
 const tip = $("tip"), cam = $("cam");
 function toScreen(p) {                                // 거울 모드 + object-fit: cover 보정
   const vw = cam.videoWidth || 1280, vh = cam.videoHeight || 720, k = Math.max(innerWidth / vw, innerHeight / vh);
@@ -338,20 +340,24 @@ function slotAt(x, y) {
     return saved[i]?.ready && x > r.left - pad && x < r.right + pad && y > r.top - pad * 3 && y < r.bottom + pad * 3;
   });
 }
-function endStroke(now) { if (hand.stroke) { hand.stroke = 0; hand.strokeEnd = now; } }
+function endStroke(now) {                             // 스와이프가 끝나면 손이 제자리로 올 때까지 추적을 쉼
+  if (!hand.stroke) return;
+  hand.back = { dir: hand.stroke, home: hand.rest, near: Math.abs(hand.x - hand.rest) * .3, t: now, home_ok: false };
+  hand.stroke = 0;
+}
 function lost(now) {
   if (now - hand.t < 300) return;                     // 빠르게 움직일 때 잠깐 놓치는 건 허용
-  endStroke(now); hand.seen = false; hand.pinched = false; hand.slot = null; hand.dir = 0;
-  tip.classList.remove("on", "pinch");
+  endStroke(now); hand.seen = false; hand.pinched = hand.ready = false; hand.touchAt = hand.opens = 0; hand.slot = hand.back = null;
+  tip.classList.remove("on", "pinch", "rest");
   if (armed !== null && now - armedAt > 2500) arm(null);
 }
-function onHand(lm, now) {
+function onHand(lm, now, world) {
   if (!lm) return lost(now);
   const p = lm.map(toScreen), index = p[8], thumb = p[4];
   const size = Math.max(d2(p[0], p[9]), d2(p[5], p[17]) * 1.3, 1), ratio = d2(index, thumb) / size;
   const pointing = d2(index, p[0]) > d2(p[6], p[0]);
   const fresh = !hand.seen, dt = clamp((now - hand.t) / 1000, .005, .3);
-  if (fresh) Object.assign(hand, { x: index.x, y: index.y, vx: 0, seen: true });
+  if (fresh) Object.assign(hand, { x: index.x, y: index.y, vx: 0, rest: index.x, seen: true });
   // 느릴 땐 떨림을 줄이고, 빠를 땐 바로 따라감
   const raw = d2(index, hand) / dt / innerWidth, k = clamp(.3 + raw * .9, .3, .95), px = hand.x;
   hand.x = lerp(hand.x, index.x, k); hand.y = lerp(hand.y, index.y, k);
@@ -359,21 +365,26 @@ function onHand(lm, now) {
   hand.vx = lerp(hand.vx, dx / dt / innerWidth, .6); hand.t = now;
   tip.classList.add("on"); tip.style.transform = `translate(${hand.x}px,${hand.y}px)`;
 
-  /* 맞대기 → 튕기기 */
-  if (ratio < CFG.pinchOn) {
-    if (!hand.pinched && now > hand.quiet) {
-      endStroke(now); hand.pinched = true; hand.since = now;
-      snapTo = Math.round(snapTo ?? pos);             // 맞댄 순간의 가운데 앨범으로 고정
+  /* 맞대기(선택) → 튕기기(보내기) */
+  const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const depth = world ? d3(world[8], world[4]) / Math.max(d3(world[0], world[9]), .01) : 0;
+  const curled = d2(index, p[0]) < d2(p[5], p[0]) * 1.1;                 // 주먹 쥔 손은 제외
+  const touching = ratio < CFG.pinchOn && depth < CFG.pinchDepth && !curled;
+  if (!hand.pinched) {
+    if (ratio > CFG.pinchOpen * .8) hand.ready = true;                   // 한 번 벌어진 뒤에 맞대야 함
+    if (!touching || !hand.ready || hand.stroke || now < hand.quiet || Math.abs(hand.vx) > .4) hand.touchAt = 0;
+    else if (!hand.touchAt) hand.touchAt = now;
+    else if (now - hand.touchAt >= CFG.pinchHold) {
+      hand.pinched = true; hand.ready = false; hand.touchAt = hand.opens = 0; hand.lastTouch = now;
+      snapTo = Math.round(snapTo ?? pos);                                // 가운데 앨범 선택
     }
-    if (hand.pinched) hand.lastTouch = now;
-  } else if (hand.pinched) {
-    if (now - hand.lastTouch > CFG.flickTime) hand.pinched = false;      // 천천히 떼면 취소
-    else if (ratio > CFG.pinchOpen) {
-      hand.pinched = false; hand.quiet = now + 450; hand.slot = null;
-      if (armed !== null) removeSlot(armed);
-      else save();
+  } else if (ratio < CFG.pinchOn * 1.4) { hand.lastTouch = now; hand.opens = 0; }
+  else if (ratio > CFG.pinchOpen && (hand.opens || now - hand.lastTouch <= CFG.flickTime)) {
+    if (++hand.opens >= 2) {                                             // 두 프레임 연속 펼쳐져야 인정
+      hand.pinched = false; hand.opens = 0; hand.quiet = now + 450; hand.slot = null;
+      if (armed !== null) removeSlot(armed); else save();
     }
-  }
+  } else if (now - hand.lastTouch > CFG.flickTime) { hand.pinched = false; hand.opens = 0; }  // 천천히 떼면 취소
   tip.classList.toggle("pinch", hand.pinched);
 
   /* 저장된 앨범 위에 대고 있기 */
@@ -386,15 +397,20 @@ function onHand(lm, now) {
   } else if (hand.pinched && armed !== null) armedAt = now;
 
   /* 스와이프 */
+  const v = Math.abs(hand.vx), dir = Math.sign(hand.vx), slow = v < CFG.swipeSpeed * .5;
   const can = open && armed === null && hand.slot === null && !hand.pinched && pointing && now > hand.quiet && ratio > CFG.pinchOn + .1;
-  if (!can || fresh) return endStroke(now);
-  const v = Math.abs(hand.vx), dir = Math.sign(hand.vx);
-  if (!hand.stroke) {
-    const returning = dir === -hand.dir && now - hand.strokeEnd < CFG.returnPause;
-    if (returning && v > .15) hand.strokeEnd = Math.max(hand.strokeEnd, now - CFG.returnPause + 160); // 되돌리는 동안 계속 무시
-    if (v > CFG.swipeSpeed && !returning) { hand.stroke = hand.dir = dir; vel = 0; push(dx, dt); }
-  } else if (v < CFG.swipeSpeed * .4 || dir !== hand.stroke) endStroke(now);
-  else push(dx, dt);
+  if (!can || fresh) endStroke(now);
+  else if (hand.stroke) {
+    if (v < CFG.swipeSpeed * .4 || dir !== hand.stroke) endStroke(now);
+    else push(dx, dt, innerWidth * CFG.swipeStep);
+  } else if (hand.back) {
+    const b = hand.back;
+    if ((hand.x - b.home) * b.dir < b.near) b.home_ok = true;            // 출발한 자리로 돌아옴
+    if (v > CFG.swipeSpeed && dir === b.dir) { hand.back = null; hand.stroke = dir; vel = 0; }  // 같은 방향으로 또 넘김
+    else if ((b.home_ok || now - b.t > CFG.returnMax) && slow) hand.back = null;
+  } else if (v > CFG.swipeSpeed) { hand.stroke = dir; vel = 0; push(dx, dt, innerWidth * CFG.swipeStep); }
+  if (slow && !hand.stroke && !hand.back) hand.rest = hand.x;
+  tip.classList.toggle("rest", !!hand.back);
 }
 
 /* ================= 마우스, 터치, 키보드 (카메라가 없을 때) ================= */
@@ -403,7 +419,7 @@ stage.onpointerdown = e => { drag = { x: e.clientX, t: e.timeStamp, moved: 0 }; 
 stage.onpointermove = e => {
   if (!drag) return;
   const dx = e.clientX - drag.x; drag.moved += Math.abs(dx);
-  push(dx / CFG.swipeGain, (e.timeStamp - drag.t) / 1000); drag.x = e.clientX; drag.t = e.timeStamp;
+  push(dx, (e.timeStamp - drag.t) / 1000, xOf(1)); drag.x = e.clientX; drag.t = e.timeStamp;
 };
 stage.onpointerup = stage.onpointercancel = e => {
   if (!drag) return;
@@ -413,7 +429,7 @@ stage.onpointerup = stage.onpointercancel = e => {
   snapTo = Math.round(pos) + d; vel = 0;
   if (d === 0) save();
 };
-stage.addEventListener("wheel", e => { e.preventDefault(); push(-(e.deltaX || e.deltaY) * .6, 0); vel = 0; }, { passive: false });
+stage.addEventListener("wheel", e => { e.preventDefault(); push(-(e.deltaX || e.deltaY) * .6, 0, xOf(1)); vel = 0; }, { passive: false });
 addEventListener("keydown", e => {
   if (!open || e.target === $("q") || e.target.closest?.(".slot")) return;
   if (e.key === "ArrowRight" || e.key === "ArrowLeft") { snapTo = Math.round(snapTo ?? pos) + (e.key === "ArrowRight" ? 1 : -1); vel = 0; }
@@ -427,7 +443,7 @@ function frame(now) {
   const dt = Math.min((now - (frame.t ?? now)) / 1000, .05); frame.t = now;
   if (tracker && cam.readyState >= 2 && cam.currentTime !== lastFrame) {
     lastFrame = cam.currentTime;
-    try { onHand(tracker.detectForVideo(cam, now).landmarks[0], now); } catch (e) { console.error(e); }
+    try { const r = tracker.detectForVideo(cam, now); onHand(r.landmarks[0], now, r.worldLandmarks[0]); } catch (e) { console.error(e); }
   }
   step(dt); drawWarps(now); requestAnimationFrame(frame);
 }
