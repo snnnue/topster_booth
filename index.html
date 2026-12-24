@@ -72,9 +72,10 @@ const CFG = {
   swipeDist: 0.07,      // 넘기기로 인정하는 최소 거리 (화면 너비 대비)
   frameWidth: 512,      // 손 인식에 쓰는 영상 너비. 낮출수록 빠르고, 높일수록 정확
   returnWait: 1500,     // 넘긴 뒤 이만큼 가만히 있으면 돌아오는 동작을 더 기다리지 않음 (ms)
-  tapDepth: 0.12,       // 탭으로 인정하는 손끝의 움직임 (손 크기 대비). 낮출수록 민감
-  tapTime: 450,         // 한 번 탭이 끝나야 하는 시간 (ms)
-  doubleTime: 800,      // 두 번째 탭까지의 시간 (ms)
+  flickClose: 0.42,     // 튕기기 준비: 엄지-검지 끝 거리/손 크기. 이보다 가까우면 댄 것
+  flickOpen: 0.68,      // 이보다 벌어지면 펴진 것
+  flickHold: 100,       // 이만큼 대고 있어야 준비 완료 (ms)
+  flickTime: 145,       // 이 시간 안에 펴져야 튕기기 (ms). 높일수록 천천히 펴도 인식
   holdToShake: 650,     // 저장된 앨범이 흔들리기까지 대는 시간 (ms)
   warpTime: 950         // 빨려 들어가는 애니메이션 길이 (ms)
 };
@@ -210,8 +211,8 @@ function draw() {
       c.append(imageOf(items[mod(i)])); track.append(c); pool.set(i, c);
     }
     const d = i - pos, a = Math.abs(d), blur = Math.round(Math.min(a * 1.5, 4));
-    c.style.transform = `translate(${innerWidth / 2 + xOf(d) - S / 2}px,${cy - S / 2}px) scale(${.9 ** a * (hand.taps && armed === null && i === snapTo ? 1.08 : 1)})`;
-    c.classList.toggle("picked", hand.taps && armed === null && i === snapTo);
+    c.style.transform = `translate(${innerWidth / 2 + xOf(d) - S / 2}px,${cy - S / 2}px) scale(${.9 ** a * (flick.loaded && armed === null && i === snapTo ? 1.08 : 1)})`;
+    c.classList.toggle("picked", flick.loaded && armed === null && i === snapTo);
     c.style.opacity = clamp(a < 1 ? 1 - a * .15 : .85 - (a - 1) * .4, 0, 1);
     c.firstChild.style.opacity = clamp(1 - (a - .5) * .4, .1, 1);   // 바깥으로 갈수록 흰색으로
     c.style.filter = blur ? `blur(${blur}px)` : "";
@@ -365,9 +366,26 @@ function makeSwipe() {
   }
   return { update, reset, get state() { return state; }, get dir() { return dir; } };
 }
-const swipe = makeSwipe();
-const hand = { x: 0, y: 0, vx: 0, vy: 0, t: 0, seen: false, gap: false, wait: 0, quiet: 0, slot: null, slotAt: 0,
-  base: null, dip: 0, dipAt: 0, dipN: 0, dipZ: 0, taps: 0, tapAt: 0 };    // 탭
+/* 튕기기 판정: 검지를 굽혀 엄지에 대고 있다가(장전), 순식간에 펴지면 한 번 */
+function makeFlick() {
+  let since = 0, last = 0, loaded = false;
+  return {
+    get loaded() { return loaded; },
+    reset() { since = last = 0; loaded = false; },
+    update(gap, gap2, bend, t) {                      // gap: 엄지-검지 끝 거리(3D), gap2: 화면상 거리, bend: 검지가 펴진 정도
+      if (last && t - last > 500) this.reset();
+      if (gap < CFG.flickClose && gap2 < CFG.flickClose + .08) {
+        since ||= t; last = t; if (t - since >= CFG.flickHold) loaded = true;
+        return false;
+      }
+      if (loaded && gap > CFG.flickOpen && gap2 > CFG.flickOpen && bend > .68) { const ok = t - last <= CFG.flickTime; this.reset(); return ok; }
+      if (t - last > CFG.flickTime) this.reset();     // 천천히 펴면 취소
+      return false;
+    }
+  };
+}
+const swipe = makeSwipe(), flick = makeFlick();
+const hand = { x: 0, y: 0, vx: 0, vy: 0, t: 0, seen: false, gap: false, wait: 0, quiet: 0, slot: null, slotAt: 0 };
 const tip = $("tip"), cam = $("cam");
 function toScreen(p) {                                // 거울 모드 + object-fit: cover 보정
   const vw = cam.videoWidth || 1280, vh = cam.videoHeight || 720, k = Math.max(innerWidth / vw, innerHeight / vh);
@@ -384,7 +402,7 @@ function lost(now) {
   const gone = now - hand.t;
   if (gone < 150) return;
   if (gone < 300) return;
-  tip.classList.remove("on", "pinch"); hand.base = null; hand.dip = hand.taps = 0; hand.vx = hand.vy = 0; hand.slot = null; hand.gap = true;
+  tip.classList.remove("on", "pinch"); hand.vx = hand.vy = 0; hand.slot = null; hand.gap = true;
   if (gone < 1200) return;
   hand.seen = false;
   if (armed !== null && now - armedAt > 2500) arm(null);
@@ -405,70 +423,44 @@ function onHand(lm, now, world) {
   hand.vx = lerp(hand.vx, dx / dt / innerWidth, .6); hand.t = now;
   tip.classList.add("on");
 
-  /* 두 번 탭: 손끝이 카메라 쪽(아래)으로 까딱했다가 돌아오는 움직임을 두 번 */
-  const ax = p[9].x - p[0].x, ay = p[9].y - p[0].y, al = Math.hypot(ax, ay) || 1;
-  const cur = {
-    y: index.y - p[0].y,                                                  // 손목 기준 손끝 높이. 팔 전체의 움직임은 빠짐
-    h: ((index.x - p[5].x) * ax + (index.y - p[5].y) * ay) / al / size,   // 검지가 펴진 길이
-    z: world ? (world[5].z - world[8].z) / Math.max(Math.hypot(world[0].x - world[9].x, world[0].y - world[9].y, world[0].z - world[9].z), .01) : 0
-  };                                                                      // 손끝이 카메라 쪽으로 나온 정도
-  const b = hand.base ??= { ...cur };
-  const zMove = cur.z - b.z, sig = Math.max((cur.y - b.y) / size, b.h - cur.h, zMove * .6);
-  const sideways = Math.abs(hand.vx) > .35;
-  if (now < hand.quiet || sideways) {
-    hand.dip = 0; hand.taps = 0; Object.assign(b, cur);                   // 옆으로 넘기는 중에는 탭으로 보지 않음
-  } else if (!hand.dip) {
-    const f = 1 - Math.exp(-dt * (sig > .03 ? 1.2 : 7));
-    for (const n in cur) b[n] = lerp(b[n], cur[n], f);
-    if (cur.y < b.y) b.y = cur.y;
-    if (sig > CFG.tapDepth * .6) { hand.dip = sig; hand.dipAt = now; hand.dipN = 1; hand.dipZ = zMove; }
-  } else {
-    hand.dipN++;
-    if (sig > hand.dip) { hand.dip = sig; hand.dipZ = zMove; }
-    if (now - hand.dipAt > CFG.tapTime) { hand.dip = 0; Object.assign(b, cur); }                 // 내려간 채로 있으면 탭이 아님
-    else if (sig < hand.dip * .45) {
-      const good = hand.dip >= CFG.tapDepth && hand.dipN >= 3 && b.h > .35 && hand.dipZ > -.2;   // 손등 쪽으로 보이는 탭은 제외
-      lastDip = hand.dip; hand.dip = 0;
-      if (good) {
-        hand.taps = now - hand.tapAt < CFG.doubleTime ? hand.taps + 1 : 1; hand.tapAt = now;
-        if (hand.taps >= 2) {
-          hand.taps = 0; hand.tapAt = 0; doubles++; hand.quiet = now + 600; hand.slot = null;
-          if (armed !== null) removeSlot(armed); else save();
-        }
-      }
-    }
+  /* 튕기기: 검지를 굽혀 엄지에 댔다가 튕겨서 펴면 선택 */
+  const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const gap2 = d2(p[4], index) / size, bend2 = d2(index, p[5]) / size, unit = world ? Math.max(d3(world[0], world[9]), .01) : 1;
+  const gap = world ? d3(world[4], world[8]) / unit : gap2, bend = world ? d3(world[8], world[5]) / unit : bend2;
+  if (now < hand.quiet) flick.reset();
+  else if (flick.update(gap, gap2, bend, now)) {
+    flicks++; hand.quiet = now + 700; hand.slot = null;
+    if (armed !== null) removeSlot(armed); else save();
   }
-  if (hand.taps && now - hand.tapAt > CFG.doubleTime) hand.taps = 0;
-  const tapping = hand.dip > 0 || hand.taps > 0;
-  tip.classList.toggle("pinch", tapping);
+  const holding = flick.loaded;
+  tip.classList.toggle("pinch", holding);
 
   /* 저장된 앨범 위에 대고 있기 */
-  if (!tapping && now > hand.quiet) {
+  if (!holding && now > hand.quiet) {
     const s = slotAt(hand.x, hand.y);
     if (s < 0) { hand.slot = null; if (armed !== null && now - armedAt > 2500) arm(null); }
     else if (armed === s) armedAt = now;
     else if (hand.slot !== s) { hand.slot = s; hand.slotAt = now; }
     else if (now - hand.slotAt > CFG.holdToShake) arm(s);
-  } else if (tapping && armed !== null) armedAt = now;
+  } else if (holding && armed !== null) armedAt = now;
 
   /* 스와이프: 한 번 넘길 때마다 앨범 한 칸 */
-  const flick = swipe.update(1 - lm[8].x, now);
-  if (flick) {
-    swipes = (swipes + (flick < 0 ? " 왼" : " 오")).slice(-16);
+  if (now < hand.quiet || holding) swipe.reset();
+  const turn = swipe.update(1 - lm[8].x, now);
+  if (turn && !(gap < .7 && gap2 < .8 && bend2 < .75)) {                   // 검지를 굽히는 중에 생기는 움직임은 제외
+    swipes = (swipes + (turn < 0 ? " 왼" : " 오")).slice(-16);
     if (open && armed === null && now > hand.quiet) {
-      snapTo = Math.round(snapTo ?? aim) - flick; vel = 0;
+      snapTo = Math.round(snapTo ?? aim) - turn; vel = 0;
       slide = clamp(6 + Math.abs(hand.vx) * 6, 9, 18);                     // 빠르게 넘기면 커버도 빠르게
     }
   }
   if (debug) {
-    if (sig > peak.v || now - peak.t > 2000) { peak.v = sig; peak.t = now; }
     debug.textContent = `넘긴 기록${swipes || " 없음"}\n상태 ${{ ready: "대기", out: "넘김", back: "돌아오는 중 (무시)" }[swipe.state]}\n` +
-      `탭 깊이 ${sig.toFixed(2)}  최근 최대 ${peak.v.toFixed(2)} (기준 ${CFG.tapDepth})\n마지막 탭 ${lastDip.toFixed(2)}  탭 ${hand.taps}/2  더블탭 ${doubles}회\n` +
+      `엄지-검지 ${gap.toFixed(2)}  ${holding ? "튕기기 준비됨" : ""}  튕김 ${flicks}회\n` +
       `손 인식 초당 ${Math.round(1 / dt)}번, 한 번에 ${stats.ms}ms (${stats.mode})\n화면 초당 ${Math.round(stats.fps)}번`;
   }
 }
-const peak = { v: 0, t: 0 };
-let debug = null, swipes = "", doubles = 0, lastDip = 0;                          // 주소 끝에 ?debug 를 붙이면 인식 값이 보임
+let debug = null, swipes = "", flicks = 0;                          // 주소 끝에 ?debug 를 붙이면 인식 값이 보임
 if (new URLSearchParams(location.search).has("debug")) {
   debug = document.createElement("pre");
   debug.style.cssText = "position:fixed;left:12px;top:12px;z-index:9;margin:0;padding:10px;background:#000b;font:13px/1.5 ui-monospace,monospace";
