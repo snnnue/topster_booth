@@ -68,9 +68,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:#1a1a1a;color:#fff;ove
 /* ================= 조절할 수 있는 값 ================= */
 const CFG = {
   coverScale: 0.4,      // 앨범 커버 크기 (첫 버전 대비)
-  swipeDist: 0.09,      // B에서 이만큼 벗어나면 한 칸 (화면 너비 대비). 낮출수록 조금만 움직여도 넘어감
+  swipeSpeed: 0.7,      // 넘기기로 인정하는 순간 속도 (화면 너비/초). 낮출수록 살살 넘겨도 인식
+  swipeDist: 0.07,      // 넘기기로 인정하는 최소 거리 (화면 너비 대비)
   frameWidth: 512,      // 손 인식에 쓰는 영상 너비. 낮출수록 빠르고, 높일수록 정확
-  rehome: 1800,         // A나 C에서 이만큼 가만히 있으면 그 자리를 새 B로 삼음 (ms)
+  returnWait: 1500,     // 넘긴 뒤 이만큼 가만히 있으면 돌아오는 동작을 더 기다리지 않음 (ms)
   tapDepth: 0.12,       // 탭으로 인정하는 손끝의 움직임 (손 크기 대비). 낮출수록 민감
   tapTime: 450,         // 한 번 탭이 끝나야 하는 시간 (ms)
   doubleTime: 800,      // 두 번째 탭까지의 시간 (ms)
@@ -166,7 +167,7 @@ $("form").onsubmit = async e => {
 
 /* ================= 캐러셀 ================= */
 const stage = $("stage"), track = $("track"), meta = $("meta"), pool = new Map();
-let items = [], open = false, pos = 0, aim = 0, vel = 0, snapTo = null, S = 200, gap = 20, cy = 200, metaKey = null, metaTimer;
+let slide = 14, items = [], open = false, pos = 0, aim = 0, vel = 0, snapTo = null, S = 200, gap = 20, cy = 200, metaKey = null, metaTimer;
 const mod = i => ((i % items.length) + items.length) % items.length;
 
 function layout() {
@@ -181,7 +182,7 @@ function layout() {
   for (const c of pool.values()) c.style.width = c.style.height = S + "px";
 }
 function openStage(list) {
-  items = list; open = true; hand.home = null; hand.side = 0; pos = aim = 0; vel = 0; snapTo = 0; metaKey = null;
+  items = list; open = true; pos = aim = 0; vel = 0; snapTo = 0; metaKey = null;
   pool.forEach(c => c.remove()); pool.clear();
   layout(); stage.classList.remove("gone"); stage.classList.add("on"); draw();
 }
@@ -229,11 +230,11 @@ function draw() {
 }
 function step(dt) {
   if (!open) return;
-  if (!hand.follow && !drag) {
+  if (!drag) {
     aim += vel * dt; vel *= Math.exp(-dt * 2.6);
     if (Math.abs(vel) < .8) {                         // 느려지면 가까운 앨범에 맞춤
       if (snapTo === null) snapTo = Math.round(aim + vel * .3);
-      vel = 0; aim += (snapTo - aim) * (1 - Math.exp(-dt * 14));
+      vel = 0; aim += (snapTo - aim) * (1 - Math.exp(-dt * slide));
     }
   }
   pos += (aim - pos) * (1 - Math.exp(-dt * 26));       // 카메라 프레임 사이를 부드럽게 이어줌
@@ -324,8 +325,48 @@ function drawWarps(now) {
 }
 
 /* ================= 손 제스처 ================= */
+/* 스와이프 판정: 빠르게 나간 동작을 한 칸으로 세고, 이어지는 되돌아오는 동작은 한 쌍으로 묶어 무시 */
+function makeSwipe() {
+  let hist = [], state = "ready", dir = 0, x0 = 0, ext = 0, back = 0, slowAt = 0, stillAt = 0, anchor = null, peak = 0, readyAt = 0, seenAt = 0, fired = 0;
+  const reset = () => { hist = []; state = "ready"; dir = 0; anchor = null; peak = 0; };
+  function fire(d, x, t, v) { state = "out"; dir = d; x0 = anchor; ext = x; peak = Math.abs(v); fired = t; slowAt = stillAt = 0; return d; }
+  function update(x, t) {                             // x: 화면 너비를 1로 본 위치, t: ms
+    const last = hist.at(-1);
+    if (last && t - last.t > 1200) reset();
+    if (!hist.length) { seenAt = t; anchor = x; hist.push({ x, t }); return 0; }
+    hist.push({ x, t }); while (hist.length > 2 && t - hist[1].t >= 55) hist.shift();
+    const a = hist[0], v = (x - a.x) / Math.min(Math.max(t - a.t, 16), 180) * 1000, s = Math.abs(v), d = Math.sign(v);   // 초당 이동량
+    if (s < .3) slowAt ||= t; else slowAt = 0;
+    if (s < .15) stillAt ||= t; else stillAt = 0;
+    const slow = slowAt ? t - slowAt : 0, still = stillAt ? t - stillAt : 0;
+    if (t - seenAt < 250) { anchor = x; return 0; }
+    if (state === "ready") {
+      if (s < .3 || (x - anchor) * d < 0) anchor = s < .3 ? x : a.x;                 // 움직이기 시작한 자리
+      const against = d === -dir && t - readyAt < 600 ? peak * .7 : 0;              // 막 돌아온 직후 반대 방향은 더 확실해야 인정
+      if (s > Math.max(CFG.swipeSpeed, against) && Math.abs(x - anchor) > CFG.swipeDist) return fire(d, x, t, v);
+      return 0;
+    }
+    if (state === "out") {
+      if (t - fired < 200) peak = Math.max(peak, s);
+      if ((x - ext) * dir > 0) {
+        if (t - fired > 350 && anchor !== x0 && s > CFG.swipeSpeed && d === dir && (x - anchor) * dir > CFG.swipeDist) return fire(dir, x, t, v);
+        ext = x;
+      }
+      if (slow > 120) anchor = x;                                                   // 끝에서 멈췄다가 같은 방향으로 또 넘기는 경우
+      if ((ext - x) * dir > .03) { state = "back"; back = x; }
+      else if (still > CFG.returnWait) { state = "ready"; dir = 0; anchor = x; }
+      return 0;
+    }
+    if ((back - x) * dir > 0) back = x;                                             // 되돌아오는 중
+    if (t - fired > 350 && (x - back) * dir > CFG.swipeDist && d === dir && s > CFG.swipeSpeed) { anchor = back; return fire(dir, x, t, v); }
+    const home = (ext - x) * dir > (ext - x0) * dir * .6;
+    if ((home && slow > 90) || still > 450) { state = "ready"; readyAt = t; anchor = x; }
+    return 0;
+  }
+  return { update, reset, get state() { return state; }, get dir() { return dir; } };
+}
+const swipe = makeSwipe();
 const hand = { x: 0, y: 0, vx: 0, vy: 0, t: 0, seen: false, gap: false, wait: 0, quiet: 0, slot: null, slotAt: 0,
-  home: null, side: 0, follow: false, from: 0, still: 0,                  // 스와이프: home이 B, side가 -1이면 A, 1이면 C
   base: null, dip: 0, dipAt: 0, dipN: 0, dipZ: 0, taps: 0, tapAt: 0 };    // 탭
 const tip = $("tip"), cam = $("cam");
 function toScreen(p) {                                // 거울 모드 + object-fit: cover 보정
@@ -342,15 +383,10 @@ function slotAt(x, y) {
 function lost(now) {
   const gone = now - hand.t;
   if (gone < 150) return;
-  if (hand.follow) {                                  // 빠르게 넘기다 흐려져서 놓쳤으면, 넘기던 방향으로 마무리
-    const out = Math.sign(hand.x - hand.home);
-    if (Math.abs(aim - hand.from) > .25 && Math.sign(hand.vx) === out) { snapTo = hand.from - out; hand.side = out; hand.still = 0; }
-    hand.follow = false;
-  }
   if (gone < 300) return;
   tip.classList.remove("on", "pinch"); hand.base = null; hand.dip = hand.taps = 0; hand.vx = hand.vy = 0; hand.slot = null; hand.gap = true;
-  if (gone < 1200) return;                            // 잠깐 놓친 동안에는 B 위치를 기억함
-  hand.seen = false; hand.home = null; hand.side = 0;
+  if (gone < 1200) return;
+  hand.seen = false;
   if (armed !== null && now - armedAt > 2500) arm(null);
 }
 function onHand(lm, now, world) {
@@ -379,7 +415,7 @@ function onHand(lm, now, world) {
   const b = hand.base ??= { ...cur };
   const zMove = cur.z - b.z, sig = Math.max((cur.y - b.y) / size, b.h - cur.h, zMove * .6);
   const sideways = Math.abs(hand.vx) > .35;
-  if (now < hand.quiet || sideways || hand.follow && Math.abs(aim - hand.from) > .4) {
+  if (now < hand.quiet || sideways) {
     hand.dip = 0; hand.taps = 0; Object.assign(b, cur);                   // 옆으로 넘기는 중에는 탭으로 보지 않음
   } else if (!hand.dip) {
     const f = 1 - Math.exp(-dt * (sig > .03 ? 1.2 : 7));
@@ -396,7 +432,7 @@ function onHand(lm, now, world) {
       if (good) {
         hand.taps = now - hand.tapAt < CFG.doubleTime ? hand.taps + 1 : 1; hand.tapAt = now;
         if (hand.taps >= 2) {
-          hand.taps = 0; hand.tapAt = 0; doubles++; hand.quiet = now + 600; hand.slot = null; hand.home = null;
+          hand.taps = 0; hand.tapAt = 0; doubles++; hand.quiet = now + 600; hand.slot = null;
           if (armed !== null) removeSlot(armed); else save();
         }
       }
@@ -415,37 +451,24 @@ function onHand(lm, now, world) {
     else if (now - hand.slotAt > CFG.holdToShake) arm(s);
   } else if (tapping && armed !== null) armedAt = now;
 
-  /* 스와이프: B에서 A로 벗어나면 한 칸, C로 벗어나면 반대로 한 칸. B로 돌아오는 움직임은 무시 */
-  const speed = Math.abs(hand.vx), D = innerWidth * CFG.swipeDist;
-  hand.still = speed < .06 ? hand.still + dt * 1000 : 0;
-  if (!open || armed !== null || hand.slot !== null || now < hand.quiet) { hand.home = null; hand.side = 0; hand.follow = false; }
-  else if (hand.home === null) { if (!fresh && (speed < .2 || now - hand.wait > 500)) hand.home = hand.x; }  // 손이 자리 잡은 곳이 B
-  else if (hand.taps && speed < .35) { if (!hand.side) hand.home = hand.x; hand.follow = false; }            // 두 번째 탭을 기다리는 동안 흔들려도 안 넘어감
-  else {
-    let off = hand.x - hand.home;
-    if (hand.side && off * hand.side < D * .5) hand.side = 0;                                  // B로 돌아옴
-    if (hand.side) { if (hand.still > CFG.rehome) { hand.home = hand.x; hand.side = 0; } }
-    else {
-      if (speed < .08) { hand.home = lerp(hand.home, hand.x, 1 - Math.exp(-dt * 3)); off = hand.x - hand.home; }
-      const go = clamp((Math.abs(off) - D * .5) / (D * .5), 0, 1);                             // 손가락이 간 만큼 캐러셀도 따라감
-      if (go > 0) {
-        if (!hand.follow) { hand.follow = true; hand.from = snapTo ?? Math.round(aim); snapTo = hand.from; vel = 0; }
-        const next = hand.from - Math.sign(off);
-        aim = lerp(hand.from, next, go);
-        if (go === 1) { snapTo = next; hand.follow = false; hand.side = Math.sign(off); hand.still = 0; }
-      } else hand.follow = false;
+  /* 스와이프: 한 번 넘길 때마다 앨범 한 칸 */
+  const flick = swipe.update(1 - lm[8].x, now);
+  if (flick) {
+    swipes = (swipes + (flick < 0 ? " 왼" : " 오")).slice(-16);
+    if (open && armed === null && now > hand.quiet) {
+      snapTo = Math.round(snapTo ?? aim) - flick; vel = 0;
+      slide = clamp(6 + Math.abs(hand.vx) * 6, 9, 18);                     // 빠르게 넘기면 커버도 빠르게
     }
   }
   if (debug) {
     if (sig > peak.v || now - peak.t > 2000) { peak.v = sig; peak.t = now; }
-    const where = hand.home === null ? "자리 잡는 중" : hand.side < 0 ? "A (왼쪽)" : hand.side > 0 ? "C (오른쪽)" : "B (가운데)";
-    debug.textContent = `위치 ${where}  ${hand.home === null ? "" : ((hand.x - hand.home) / D).toFixed(2)}\n` +
+    debug.textContent = `넘긴 기록${swipes || " 없음"}\n상태 ${{ ready: "대기", out: "넘김", back: "돌아오는 중 (무시)" }[swipe.state]}\n` +
       `탭 깊이 ${sig.toFixed(2)}  최근 최대 ${peak.v.toFixed(2)} (기준 ${CFG.tapDepth})\n마지막 탭 ${lastDip.toFixed(2)}  탭 ${hand.taps}/2  더블탭 ${doubles}회\n` +
       `손 인식 초당 ${Math.round(1 / dt)}번, 한 번에 ${stats.ms}ms (${stats.mode})\n화면 초당 ${Math.round(stats.fps)}번`;
   }
 }
 const peak = { v: 0, t: 0 };
-let debug = null, doubles = 0, lastDip = 0;                          // 주소 끝에 ?debug 를 붙이면 인식 값이 보임
+let debug = null, swipes = "", doubles = 0, lastDip = 0;                          // 주소 끝에 ?debug 를 붙이면 인식 값이 보임
 if (new URLSearchParams(location.search).has("debug")) {
   debug = document.createElement("pre");
   debug.style.cssText = "position:fixed;left:12px;top:12px;z-index:9;margin:0;padding:10px;background:#000b;font:13px/1.5 ui-monospace,monospace";
